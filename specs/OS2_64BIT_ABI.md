@@ -3,6 +3,8 @@
 
 **This is not a finalized specification.** Any part of it, including its structures, values and ordinals, may change.
 
+This specification is for x86-64 only; another architecture would get a supplement of its own.
+
 This document specifies what a 64-bit OS/2 program or library can rely on once it is loaded, and what a system must
 provide: the entry state, the thread and process blocks, the system API and its forwarder modules, exceptions, threads
 and ending, the info segments and environment, where the 64-bit API differs from IBM's, placement, the link base and
@@ -15,6 +17,23 @@ The calling convention is the System V x86-64 psABI's. IBM's names, values and l
 
 `os2ref/` names the OS/2 reference of the claude-os2-toolkit (https://github.com/phaelonimaire/claude-os2-toolkit),
 where an OS/2 behaviour this document relies on and IBM's documentation does not state is recorded with its source.
+
+**Mixed width.** Running 16-bit and 32-bit code is the implementer's choice. A system may run 64-bit programs only;
+its loader then refuses a module with a non-empty 16-bit or 32-bit segment, with an error the system chooses. These
+parts are the mixed-width part, which only a system that runs 16-bit or 32-bit code provides:
+
+- the 16-bit and 32-bit segments, `.shared16`, the `PF_OS2_ALIAS16` and `PF_OS2_BIGDEF` flags, and the export flags
+  `0x0008` and `0x03E0` (`ELF64_EXECUTABLE_AND_LIBRARY.md` sections 3 and 4);
+- exceptions across widths (section 4);
+- the info segments and the environment below 4 GB, and the 32-bit TIB and PIB (section 6);
+- `OBJ_LOW32` and `OBJ_TILE`, the flat forms of selector results, and `PT_16BIT`/`PT_32BIT` (section 7);
+- the 4 GB placement rule, and resources below 4 GB and tiled (section 8);
+- calling 16-bit and 32-bit code (section 9).
+
+A system that runs 16-bit or 32-bit programs at all, even in processes of their own, provides memory below 4 GB that
+programs of both widths can share - `OBJ_TILE` and `OBJ_LOW32` (section 7) - as IBM's `OBJ_TILE` lets a 32-bit
+program share memory with a 16-bit one (*Control Program Programming Reference*, `DosAllocMem` and
+`DosAllocSharedMem`).
 
 ## 1. Entry state and the thread and process blocks
 
@@ -47,9 +66,13 @@ onward, where the 64-bit entry passes them in the SysV argument registers; and I
   (section 5).
 - **Thread start:** the new thread, on its own stack (section 5), with the `FS` base 0.
 
-A call to the system keeps the caller's `FS` base. Per-thread data is the `TIB64` and `DosAllocThreadLocalMemory`, as
-IBM's is the TIB and `DosAllocThreadLocalMemory`: the system gives `FS` no meaning, offers no way to set it, and runs
-nothing on a new thread before its own function.
+A call to the system keeps the caller's `FS` base. OS/2's thread-local storage is `DosAllocThreadLocalMemory`, and
+this ABI keeps it: per-thread data is the `TIB64` and `DosAllocThreadLocalMemory`, as IBM's is the TIB and
+`DosAllocThreadLocalMemory`. ELF's thread-local storage (`PT_TLS`) is not part of the ABI
+(`ELF64_EXECUTABLE_AND_LIBRARY.md` section 7): the system gives `FS` no meaning, offers no way to set it, and runs
+nothing on a new thread before its own function. A C runtime keeps its own per-thread state, as IBM's runtimes did -
+through its own start routine passed to `DosCreateThread`, its `_beginthread`, or on first use - and a compiler's
+thread-local variables (`__thread`, `thread_local`) are the toolchain's, through emulated thread-local storage.
 
 **`TIB64` and `PIB64`.** The 64-bit blocks keep IBM's field order (OS/2 Toolkit 4.5 `bsetib.h`), widen pointers to
 8 bytes, and keep `ULONG`s at 4 bytes. `TIB2` is IBM's, unchanged (16 bytes).
@@ -96,6 +119,8 @@ import of one fails with `ERROR_BAD_EXE_FORMAT` (193).
   with flat pointers. A function whose use requires a 16:16 pointer, a selector or a segment (the 16-bit semaphore
   handles, `DosAllocSeg` and its family, `DosGetProcAddr`, `VioGetPSAddress`) has no entry in the range, and its
   ordinal is unused.
+- **Stability.** Until this specification is stable, an entry's ordinal can change; after that, entries are only
+  added. An ordinal space will be set aside for experimental entries; its numbers are not chosen yet.
 
 **Types.** The prototypes below use IBM's type names, with these widths in 64-bit code:
 
@@ -441,11 +466,12 @@ noncontinuable. An unhandled `XCPT_PROCESS_TERMINATE` or `XCPT_ASYNC_PROCESS_TER
 `DosExit` offers its chain `XCPT_PROCESS_TERMINATE` the same way before it ends; a thread running the exit list
 offers nothing.
 
-**Across widths.** A call that crosses widths leaves a crossing record on the called side's chain, as IBM's thunks do.
-A fault in the called code goes first to the handlers registered since the crossing. If a search reaches the crossing
-record, the records registered since the crossing are unwound (`EH_UNWINDING`), the call is ended, and the exception
-is raised again on the calling side, noncontinuable, with `ExceptionAddress` the crossing's. No context is converted
-between widths. An unwind across a crossing, a `longjmp` included, unwinds the records on both sides.
+**Across widths** (the mixed-width part, introduction). A call that crosses widths leaves a crossing record on the
+called side's chain, as IBM's thunks do. A fault in the called code goes first to the handlers registered since the
+crossing. If a search reaches the crossing record, the records registered since the crossing are unwound
+(`EH_UNWINDING`), the call is ended, and the exception is raised again on the calling side, noncontinuable, with
+`ExceptionAddress` the crossing's. No context is converted between widths. An unwind across a crossing, a `longjmp`
+included, unwinds the records on both sides.
 
 ## 5. Threads and ending
 
@@ -491,13 +517,14 @@ Threads, `DosExit` and the exit list keep IBM's contracts (*Control Program Prog
 ## 6. The info segments, the environment and system values
 
 **The info segments.** Every process, 64-bit included, has IBM's global info segment and IBM's 44-byte SMP local info
-segment, with IBM's layouts, below 4 GB. The 64-bit `DosGetInfoSeg(PPVOID ppGlobal, PPVOID ppLocal)` returns flat
+segment, with IBM's layouts - below 4 GB in a system that runs 16-bit or 32-bit code (the mixed-width part,
+introduction). The 64-bit `DosGetInfoSeg(PPVOID ppGlobal, PPVOID ppLocal)` returns flat
 pointers to the two, where IBM's returns two selectors. In a 64-bit process:
 
 - the local segment's seven fields IBM derives from the program file - `selEnvironment`, `offCmdLine`,
   `cbDataSegment`, `cbStack`, `cbHeap`, `hmod`, `selDS` - are 0;
-- `LIS_pTIB` and `LIS_pPIB` are the thread's 32-bit TIB and the process's 32-bit PIB once 16/32-bit code has run on
-  the thread (section 9), and 0 before.
+- `LIS_pTIB` and `LIS_pPIB` are the thread's 32-bit TIB and the process's 32-bit PIB, which every thread and process
+  has from its start, beside its `TIB64` and `PIB64`.
 
 **The environment and command line** are IBM's block: the environment strings, an empty string, the program name, then
 the arguments. They are one memory object of their own, below 4 GB, read/write, its size the block's rounded up to
@@ -509,9 +536,10 @@ the arguments. They are one memory object of their own, below 4 GB, read/write, 
 returns `ERROR_BUFFER_OVERFLOW` (111). IBM's values are `ULONG`s (*Control Program Programming Reference*,
 `DosQuerySysInfo`); the 64-bit values are 8 bytes, deliberately, so that values describing the 64-bit address space fit.
 The indices, the byte count in `cbBuf` and `ERROR_BUFFER_OVERFLOW` are IBM's. In a 64-bit program's process three
-indices describe its address space (section 8), as IBM's describe a 32-bit program's: `QSV_MAXHPRMEM` the free space in
-the 64-bit private range, `QSV_MAXHSHMEM` the free space in the high shared arena, and `QSV_VIRTUALADDRESSLIMIT` their
-top, `0x5000_0000_0000`, in MB. Every other index keeps IBM's meaning.
+indices describe its address space (section 8), as IBM's describe a 32-bit program's: `QSV_MAXHPRMEM` the free space
+for its private memory, `QSV_MAXHSHMEM` the free space for shared memory, and `QSV_VIRTUALADDRESSLIMIT` the top of the
+address space it can use, in MB - values the system chooses, as IBM's limit is a per-machine value
+(`os2ref/infoseg.md`, `QSV_VIRTUALADDRESSLIMIT`). Every other index keeps IBM's meaning.
 
 ## 7. Where the 64-bit API differs from IBM's
 
@@ -522,14 +550,13 @@ process, and IBM's - the arenas below 4 GB - in a 16-bit or 32-bit program's pro
 
 **Memory.**
 
-- In a 64-bit program's process, `DosAllocMem` places an object anywhere in the 64-bit private range, above 4 GB;
-  `OBJ_ANY` is that default and changes nothing.
-- `OBJ_LOW32` (`0x1000`, new) places it below 4 GB, in the low private arena, where every 64 KB tile has its selector,
-  so 16/32-bit code can use it; it is a flag of the 64-bit API, and a call through IBM's 16-bit or 32-bit entries
-  that passes it gets 87. `OBJ_TILE` in the 64-bit API does the same. `OBJ_ANY` with `OBJ_TILE` is 87
-  (`ERROR_INVALID_PARAMETER`).
-- In a 64-bit program's process, `DosAllocSharedMem` places an object above 4 GB, at the same address in every process
-  that holds it; with `OBJ_TILE` or `OBJ_LOW32`, below 4 GB, tiled.
+- In a 64-bit program's process, `DosAllocMem` places an object where the system chooses; `OBJ_ANY` changes nothing.
+- `OBJ_LOW32` (`0x1000`, new; the mixed-width part, introduction) places it below 4 GB, in the low private arena,
+  where every 64 KB tile has its selector, so 16/32-bit code can use it; it is a flag of the 64-bit API, and a call
+  through IBM's 16-bit or 32-bit entries that passes it gets 87. `OBJ_TILE` in the 64-bit API does the same. `OBJ_ANY`
+  with `OBJ_TILE` is 87 (`ERROR_INVALID_PARAMETER`).
+- In a 64-bit program's process, `DosAllocSharedMem` places an object at the same address in every process that holds
+  it; with `OBJ_TILE` or `OBJ_LOW32`, below 4 GB, tiled.
 
 **Module entries.** `DosQueryProcType` returns `PT_64BIT` (2, new) for an entry in a 64-bit module's 64-bit code, and
 `PT_16BIT` or `PT_32BIT` for an entry in its 16-bit or 32-bit code (section 9).
@@ -546,8 +573,8 @@ module from its own, with `FAPPTYP_64BIT` (`0x8000`, new; unused in IBM's `FAPPT
 **Deferred.** `DosDebug` for a 64-bit debuggee: IBM's debug buffer (`uDB`) has 32-bit registers only, and its 64-bit
 form is not yet specified.
 
-**Flat forms of selector results.** Where IBM's function returns a selector or a 16:16 address, its 64-bit form
-returns a flat pointer to the same thing, below 4 GB:
+**Flat forms of selector results** (the mixed-width part, introduction). Where IBM's function returns a selector or a
+16:16 address, its 64-bit form returns a flat pointer to the same thing, below 4 GB:
 
 | Function | IBM returns | The 64-bit form returns |
 | --- | --- | --- |
@@ -564,44 +591,36 @@ returns a flat pointer to the same thing, below 4 GB:
 
 ## 8. Placement, the link base and binding
 
-**The arenas above 4 GB** extend IBM's memory model by one tier. IBM's process region below 512 MB holds a private
-arena, from the bottom, with a minimum size of 64 MB, and a shared arena, from the top, their boundary moving, and the
-system region lies above them (`os2ref/memory-model.md`). A 64-bit process adds two arenas above 4 GB:
+**Placement is the system's.** Where modules, stacks and memory lie, the boundaries between arenas, and the top of the
+address space are the system's to choose. What a module relies on is:
 
-- **the 64-bit private range,** `0x1_0000_0000` to `0x4000_0000_0000`: the process's private memory, and a program
-  linked high with its stacks;
-- **the high shared arena,** `0x4000_0000_0000` to `0x5000_0000_0000`: libraries without 16/32-bit code, loaded once
-  for the whole system at the same address in every process, and 64-bit shared memory.
+- a library is loaded once for the whole system, at the same address in every process: its shared segments are one
+  copy, and they hold pointers into the library and into each other;
+- shared memory is at the same address in every process that holds it;
+- memory that 16-bit or 32-bit code reaches is below 4 GB (the mixed-width part, introduction).
 
-Above `0x5000_0000_0000` is the system's.
+**Preferred addresses.** A module is linked at its preferred address (`ELF64_EXECUTABLE_AND_LIBRARY.md` section 7): a
+program with 16-bit or 32-bit code at `0x10000`, the bottom of OS/2's private arena, where an LX program's first
+object is (*OS/2 Debugging Handbook*, Volume 1, "Private arenas are assigned an initial address range from 64K to
+64MB", and its `.lmo` displays of `PMSHELL.EXE`, object 1 at `00010000`); a program without at `0x1_0000_0000`; a
+library at `0`. The system loads each module at its preferred address where it can, and otherwise places it.
 
-A module that crosses widths carries its crossing code itself: its 16-bit and 32-bit code - thunks to call 16/32-bit
-code, and entry points for 16/32-bit callers - is in its own 16-bit and 32-bit segments (`PF_OS2_ALIAS16`,
-`PF_OS2_BIGDEF`), as an LX module's is in objects of that width. A module with a non-empty segment flagged
-`PF_OS2_ALIAS16` or `PF_OS2_BIGDEF` - its 16/32-bit code, or `.shared16` data 16-bit code addresses - is placed whole
-below 4 GB, where 16/32-bit code can reach it; any other module is placed above 4 GB.
-
-- **A fixed-address program** (`ET_EXEC`) is linked by that rule. With 16-bit or 32-bit code it is linked at
-  `0x10000`, every segment in the low private arena: the bottom of OS/2's private arena, where an LX program's first
-  object is (*OS/2 Debugging Handbook*, Volume 1, "Private arenas are assigned an initial address range
-  from 64K to 64MB", and its `.lmo` displays of `PMSHELL.EXE`, object 1 at `00010000`). Such a program is guaranteed
-  the private arena up to 64 MB (`0x0400_0000`), the minimum IBM's model gives it; a system may offer more. Without
-  16/32-bit code it is linked at `0x1_0000_0000`, every segment in the 64-bit private range. Its threads' stacks are in
-  the same range as the program. A fixed-address program whose segments are not all in one of the two ranges, or one
-  linked high with a 16/32-bit segment, fails to load with `ERROR_BAD_EXE_FORMAT` (193); one linked at `0x10000`
-  without 16/32-bit code loads. A position-independent
-  program (`ET_DYN`) is placed by the system, by the same rule.
-- **A library** is an `ET_DYN`, linked at 0 and placed by the system: with 16-bit or 32-bit code, below 4 GB in the low
-  shared arena; otherwise in the high shared arena.
+**The 4 GB rule** (the mixed-width part, introduction). A module that crosses widths carries its crossing code itself:
+its 16-bit and 32-bit code - thunks to call 16/32-bit code, and entry points for 16/32-bit callers - is in its own
+16-bit and 32-bit segments (`PF_OS2_ALIAS16`, `PF_OS2_BIGDEF`), as an LX module's is in objects of that width. A
+module with a non-empty segment flagged `PF_OS2_ALIAS16` or `PF_OS2_BIGDEF` - its 16/32-bit code, or `.shared16` data
+16-bit code addresses - is placed whole below 4 GB, where 16/32-bit code can reach it; any other module is placed
+above 4 GB.
 
 Every segment starts on a 64 KB boundary (`ELF64_EXECUTABLE_AND_LIBRARY.md` section 3), so each 16-bit or 32-bit
 segment below 4 GB is on tiles of its own.
 
-**Resources.** The resource segment's objects (`ELF64_EXECUTABLE_AND_LIBRARY.md` section 6) are not used at the
-segment's address. The system places each object below 4 GB, read-only and tiled, as IBM places its resource objects
-(`OBJRSRC`): a library's once, in the low shared arena, at the same address in every process; a program's in its low
-private arena. A preload object is placed when the module loads, any other when `DosGetResource` first asks for a
-resource in it; `DosGetResource` returns the resource's address within its object.
+**Resources** (below 4 GB: the mixed-width part, introduction). The resource segment's objects
+(`ELF64_EXECUTABLE_AND_LIBRARY.md` section 6) are not used at the segment's address. The system places each object
+below 4 GB, read-only and tiled, as IBM places its resource objects (`OBJRSRC`): a library's once, in the low shared
+arena, at the same address in every process; a program's in its low private arena. A preload object is placed when the
+module loads, any other when `DosGetResource` first asks for a resource in it; `DosGetResource` returns the resource's
+address within its object.
 
 **Binding.** An import whose module is found but whose entry is not does not fail the load: the import's first use
 ends the process with `TC_HARDERROR`, result 14, as OS/2's loader ends a process when it first applies such a fixup
@@ -609,6 +628,8 @@ ends the process with `TC_HARDERROR`, result 14, as OS/2's loader ends a process
 `ERROR_FILE_NOT_FOUND` (2).
 
 ## 9. Calling 16-bit and 32-bit code
+
+This section is the mixed-width part (introduction).
 
 A 64-bit module may import an entry of a 16-bit or 32-bit (NE or LX) module. Its slot receives the entry's flat
 address - for a 16-bit entry, the flat address of its tile's selector and offset - and that address is 16/32-bit code:
@@ -639,8 +660,4 @@ A 64-bit library serves 16-bit or 32-bit callers from its `.text16` and `.text32
 | `OBJ_LOW32` | `0x1000` | Section 7 |
 | `PT_64BIT` | `2` | Section 7 |
 | `FAPPTYP_64BIT` | `0x8000` | Section 7 |
-| 64-bit private range | `0x1_0000_0000` to `0x4000_0000_0000` | Section 8 |
-| High shared arena | `0x4000_0000_0000` to `0x5000_0000_0000` | Section 8 |
-| Program link bases | `0x10000`, `0x1_0000_0000` | Section 8 |
-| Low-linked program's guaranteed range | `0x10000` to `0x0400_0000` | Section 8 |
-| Library link base | `0` | Section 8 |
+| Preferred link addresses | `0x10000` (a program with 16/32-bit code), `0x1_0000_0000` (without), `0` (a library) | Section 8 |

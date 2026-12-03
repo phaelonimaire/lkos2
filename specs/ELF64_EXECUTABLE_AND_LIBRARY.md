@@ -4,6 +4,8 @@
 **This is not a finalized specification.** Any part of it, including its structures, values and versions, may
 change.
 
+This specification is for x86-64 only; another architecture would get a supplement of its own.
+
 This document specifies the file format of a 64-bit OS/2 executable or library: what a valid file contains, and how
 to read it. A 64-bit OS/2 module carries OS/2's module model, as an LX module does: objects and their flags, module
 flags, an entry table, imports qualified by module, and resources. ELF-64 (gABI), with the System V x86-64 psABI, is
@@ -33,7 +35,8 @@ address or one loaded anywhere.
 A 64-bit OS/2 module is an ELF file with:
 
 - `EI_CLASS` = `ELFCLASS64` and `e_machine` = `EM_X86_64`;
-- `e_type` = `ET_EXEC` or `ET_DYN` for a program, and `ET_DYN` for a library;
+- `e_type` = `ET_DYN`, for a program and a library alike: the module's link address is its preferred address
+  (section 7, relocations);
 - the module header note (section 2).
 
 The header note is an ELF note with owner `"OS2"` and type `1`, in a `PT_NOTE` segment. A reader finds it through
@@ -126,7 +129,9 @@ The 16-bit and 32-bit segments are for compatibility with legacy 16- and 32-bit 
 for building thunks. As an LX module carries code of another width in objects of that width, flagged `OBJALIAS16` or
 `OBJBIGDEF`, a 64-bit module carries its 16-bit and 32-bit code - thunks that call 16/32-bit code, and entry points
 for 16/32-bit callers - in these segments, which the segment flags mark. A program or a library may have them; a
-module with a non-empty one is placed below 4 GB (*64-bit OS/2 Application Binary Interface*, section 8).
+module with a non-empty one is placed below 4 GB (*64-bit OS/2 Application Binary Interface*, section 8). They are
+the mixed-width part, which a system that runs no 16-bit or 32-bit code leaves out (*64-bit OS/2 Application Binary
+Interface*, introduction).
 
 An x86-64 processor runs 16-bit or 32-bit code only from a code segment whose descriptor is a 16-bit or 32-bit one,
 so that code is in segments of its own, which the segment flags mark:
@@ -272,13 +277,18 @@ A resource's address is its object's address plus the entry's `offset`.
 
 A valid file contains only what this specification names:
 
-1. **Program headers.** `PT_LOAD` segments (section 3), one `PT_NOTE` holding the header note (section 1), and, in an
-   `ET_DYN` module, a `PT_DYNAMIC` that locates its relocations. A reader ignores the other program header types a
+1. **Program headers.** `PT_LOAD` segments (section 3), one `PT_NOTE` holding the header note (section 1), and, where the
+   module has relocations, a `PT_DYNAMIC` that locates them. A reader ignores the other program header types a
    toolchain emits (`PT_GNU_STACK`, `PT_GNU_RELRO`, `PT_GNU_EH_FRAME`, `PT_PHDR`). A file with `PT_INTERP` or
    `PT_TLS` is invalid.
 2. **The dynamic section** holds only `DT_RELA`, `DT_RELASZ`, `DT_RELAENT` and `DT_NULL`.
-3. **Relocations.** An `ET_EXEC` program has no relocations and no `PT_DYNAMIC`. An `ET_DYN` module's relocations are
-   `R_X86_64_RELATIVE` only, each inside the module's own segments.
+3. **Relocations.** A module's relocations are `R_X86_64_RELATIVE` only, each inside the module's own segments, and
+   stay in the file. The module's link address is its preferred address: a system loads it there where it can, and
+   otherwise places it elsewhere and applies the relocations - LX's shape, where each object has a preferred load
+   address and the relocation records retained in the file are applied when it cannot be loaded there (*OS/2 16/32-bit
+   Linear eXecutable Module Format*, module flag `00000010h`). A module's 16-bit and 32-bit code is position-independent
+   - 16-bit code reaches memory through selectors, 32-bit code through the i386 position-independent conventions - so
+   no other relocation kind is needed.
 4. **Imports.** Every import is an entry of `.import`. ELF symbols and section headers play no part; a reader does not
    need them.
 5. **Not loadable.** A module with `E32NOLOAD` set is invalid.
